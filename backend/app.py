@@ -1,0 +1,363 @@
+import os
+import secrets
+from datetime import timedelta
+
+from dotenv import load_dotenv
+from flask import Flask, jsonify, request
+from flask_cors import CORS
+from flask_jwt_extended import (
+    JWTManager,
+    create_access_token,
+    get_jwt_identity,
+    jwt_required,
+)
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
+
+from ai_modules.nlp_engine import (
+    analyze_jd_nlp,
+    analyze_resume_nlp,
+    compute_skill_gap,
+    extract_text_from_file,
+)
+from models import (
+    CareerRecommendation,
+    CareerRole,
+    JobDescription,
+    JobRequiredSkill,
+    LearningResource,
+    ProgressRecord,
+    Resume,
+    ResumeExtractedSkill,
+    Roadmap,
+    RoadmapTask,
+    SkillGapResult,
+    StudentCourse,
+    StudentProfile,
+    StudentSkill,
+    User,
+    db,
+)
+
+load_dotenv()
+
+app = Flask(__name__)
+
+mysql_user = os.getenv("MYSQL_USER", "")
+mysql_pass = os.getenv("MYSQL_PASSWORD", "")
+mysql_host = os.getenv("MYSQL_HOST", "localhost")
+mysql_port = os.getenv("MYSQL_PORT", "3306")
+mysql_db = os.getenv("MYSQL_DATABASE", "skillnova_ai")
+
+if mysql_user and mysql_pass:
+    app.config["SQLALCHEMY_DATABASE_URI"] = (
+        f"mysql+pymysql://{mysql_user}:{mysql_pass}@{mysql_host}:{mysql_port}/{mysql_db}"
+    )
+else:
+    app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///skillnova_local.db"
+
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET_KEY") or secrets.token_hex(32)
+app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(hours=24)
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024  # 5 MB
+
+UPLOAD_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "uploads"))
+os.makedirs(UPLOAD_ROOT, exist_ok=True)
+
+CORS(
+    app,
+    origins=[os.getenv("FRONTEND_ORIGIN", "http://localhost:3000")],
+    supports_credentials=True,
+)
+db.init_app(app)
+jwt = JWTManager(app)
+
+
+@app.post("/api/auth/register")
+def register():
+    data = request.get_json() or {}
+    full_name = (data.get("fullName") or "").strip()
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+    confirm = data.get("confirmPassword") or ""
+
+    if not full_name or not email or len(password) < 8 or password != confirm:
+        return jsonify({"error": "Invalid registration fields or mismatched passwords."}), 400
+
+    if User.query.filter_by(email=email).first():
+        return jsonify({"error": "An account with this email already exists."}), 409
+
+    user = User(
+        full_name=full_name,
+        email=email,
+        password_hash=generate_password_hash(password),
+    )
+    db.session.add(user)
+    db.session.flush()
+
+    profile = StudentProfile(
+        user_id=user.id,
+        college_name=(data.get("collegeName") or "").strip(),
+        degree=(data.get("degree") or "").strip(),
+        branch=(data.get("branch") or "").strip(),
+        current_academic_year=(data.get("currentAcademicYear") or "").strip(),
+        graduation_year=data.get("graduationYear"),
+    )
+    db.session.add(profile)
+    db.session.commit()
+
+    token = create_access_token(identity=str(user.id))
+    return jsonify({
+        "token": token,
+        "user": {"id": user.id, "full_name": user.full_name, "email": user.email},
+    }), 201
+
+
+@app.post("/api/auth/login")
+def login():
+    data = request.get_json() or {}
+    email = (data.get("email") or "").strip().lower()
+    password = data.get("password") or ""
+
+    user = User.query.filter_by(email=email).first()
+    if not user or not check_password_hash(user.password_hash, password):
+        return jsonify({"error": "Invalid email or password."}), 401
+
+    token = create_access_token(identity=str(user.id))
+    return jsonify({
+        "token": token,
+        "user": {"id": user.id, "full_name": user.full_name, "email": user.email},
+    })
+
+
+@app.post("/api/auth/logout")
+@jwt_required()
+def logout():
+    return jsonify({"message": "Logged out successfully."})
+
+
+@app.get("/api/auth/me")
+@jwt_required()
+def me():
+    user_id = int(get_jwt_identity())
+    user = User.query.get_or_404(user_id)
+    profile = StudentProfile.query.filter_by(user_id=user_id).first()
+    return jsonify({
+        "user": {"id": user.id, "full_name": user.full_name, "email": user.email},
+        "profile": {
+            "college_name": profile.college_name if profile else "",
+            "degree": profile.degree if profile else "",
+            "branch": profile.branch if profile else "",
+            "current_academic_year": profile.current_academic_year if profile else "",
+            "graduation_year": profile.graduation_year if profile else None,
+            "preferred_job_role": profile.preferred_job_role if profile else "",
+            "career_interests": profile.career_interests if profile else "",
+        },
+    })
+
+
+@app.route("/api/profile", methods=["GET", "PUT"])
+@jwt_required()
+def profile_handler():
+    user_id = int(get_jwt_identity())
+    user = User.query.get_or_404(user_id)
+    profile = StudentProfile.query.filter_by(user_id=user_id).first_or_404()
+
+    if request.method == "PUT":
+        data = request.get_json() or {}
+        if data.get("fullName"):
+            user.full_name = data["fullName"].strip()
+        profile.college_name = data.get("collegeName", profile.college_name)
+        profile.degree = data.get("degree", profile.degree)
+        profile.branch = data.get("branch", profile.branch)
+        profile.current_academic_year = data.get("currentAcademicYear", profile.current_academic_year)
+        profile.graduation_year = data.get("graduationYear", profile.graduation_year)
+        profile.career_interests = data.get("careerInterests", profile.career_interests)
+        profile.preferred_job_role = data.get("preferredJobRole", profile.preferred_job_role)
+        db.session.commit()
+
+    return jsonify({
+        "user": {"id": user.id, "full_name": user.full_name, "email": user.email},
+        "profile": {
+            "college_name": profile.college_name,
+            "degree": profile.degree,
+            "branch": profile.branch,
+            "current_academic_year": profile.current_academic_year,
+            "graduation_year": profile.graduation_year,
+            "career_interests": profile.career_interests,
+            "preferred_job_role": profile.preferred_job_role,
+        },
+    })
+
+
+@app.route("/api/skills", methods=["GET", "POST"])
+@jwt_required()
+def skills_collection():
+    user_id = int(get_jwt_identity())
+    if request.method == "GET":
+        rows = StudentSkill.query.filter_by(user_id=user_id).all()
+        return jsonify({
+            "skills": [
+                {
+                    "id": r.id,
+                    "skill_name": r.skill_name,
+                    "category": r.category,
+                    "proficiency_level": r.proficiency_level,
+                    "source": r.source,
+                }
+                for r in rows
+            ]
+        })
+
+    data = request.get_json() or {}
+    skill = StudentSkill(
+        user_id=user_id,
+        skill_name=data["skillName"].strip(),
+        category=data["category"].strip(),
+        proficiency_level=data["proficiencyLevel"],
+    )
+    db.session.add(skill)
+    db.session.commit()
+    return jsonify({"id": skill.id, "skill_name": skill.skill_name}), 201
+
+
+@app.route("/api/skills/<int:skill_id>", methods=["PUT", "DELETE"])
+@jwt_required()
+def skill_item(skill_id: int):
+    user_id = int(get_jwt_identity())
+    skill = StudentSkill.query.filter_by(id=skill_id, user_id=user_id).first_or_404()
+    if request.method == "DELETE":
+        db.session.delete(skill)
+        db.session.commit()
+        return jsonify({"message": "Deleted"})
+
+    data = request.get_json() or {}
+    skill.skill_name = data.get("skillName", skill.skill_name)
+    skill.category = data.get("category", skill.category)
+    skill.proficiency_level = data.get("proficiencyLevel", skill.proficiency_level)
+    db.session.commit()
+    return jsonify({"message": "Updated"})
+
+
+@app.post("/api/resume/upload")
+@jwt_required()
+def upload_resume():
+    user_id = int(get_jwt_identity())
+    file = request.files.get("resume")
+    if not file or not file.filename:
+        return jsonify({"error": "Resume file is required."}), 400
+
+    filename = secure_filename(file.filename)
+    ext = os.path.splitext(filename)[1].lower()
+    if ext not in {".pdf", ".docx"}:
+        return jsonify({"error": "Only PDF and DOCX files are supported."}), 400
+
+    user_dir = os.path.abspath(os.path.join(UPLOAD_ROOT, f"user_{user_id}"))
+    if not user_dir.startswith(UPLOAD_ROOT + os.sep):
+        return jsonify({"error": "Invalid directory path."}), 400
+    os.makedirs(user_dir, exist_ok=True)
+
+    target_path = os.path.abspath(os.path.join(user_dir, filename))
+    if not target_path.startswith(user_dir + os.sep):
+        return jsonify({"error": "Invalid target path."}), 400
+
+    file.save(target_path)
+    raw_text = extract_text_from_file(target_path)
+
+    resume = Resume(
+        user_id=user_id,
+        file_name=filename,
+        file_path=target_path,
+        file_size=os.path.getsize(target_path),
+        file_type=ext.replace(".", "").upper(),
+        raw_text=raw_text,
+    )
+    db.session.add(resume)
+    db.session.commit()
+    return jsonify({"id": resume.id, "file_name": resume.file_name}), 201
+
+
+@app.post("/api/resume/analyze")
+@jwt_required()
+def analyze_resume():
+    user_id = int(get_jwt_identity())
+    resume = Resume.query.filter_by(user_id=user_id).order_by(Resume.id.desc()).first_or_404()
+    result = analyze_resume_nlp(resume.raw_text or "")
+    resume.education_json = result["education"]
+    resume.projects_json = result["projects"]
+    resume.certifications_json = result["certifications"]
+    resume.experience_json = result["experience"]
+
+    ResumeExtractedSkill.query.filter_by(resume_id=resume.id, user_id=user_id).delete()
+    for sk in result["extracted_skills"]:
+        db.session.add(ResumeExtractedSkill(resume_id=resume.id, user_id=user_id, **sk))
+    db.session.commit()
+    return jsonify(result)
+
+
+@app.post("/api/jobs/analyze")
+@jwt_required()
+def analyze_job():
+    user_id = int(get_jwt_identity())
+    data = request.get_json() or {}
+    parsed = analyze_jd_nlp(data.get("jobDescription", ""))
+
+    job = JobDescription(
+        user_id=user_id,
+        job_title=data.get("jobTitle", "Target Role"),
+        company_name=data.get("companyName", ""),
+        raw_text=data.get("jobDescription", ""),
+        education_requirements=parsed["education_requirements"],
+        experience_requirements=parsed["experience_requirements"],
+    )
+    db.session.add(job)
+    db.session.flush()
+
+    for rs in parsed["required_skills"]:
+        db.session.add(JobRequiredSkill(job_id=job.id, **rs))
+    db.session.commit()
+    return jsonify({"job_id": job.id, "required_skills": parsed["required_skills"]}), 201
+
+
+@app.post("/api/skill-gap/analyze")
+@jwt_required()
+def analyze_gap():
+    user_id = int(get_jwt_identity())
+    job_id = (request.get_json() or {}).get("jobId")
+    job = JobDescription.query.filter_by(id=job_id, user_id=user_id).first_or_404()
+
+    student_skills = [
+        {"skill_name": s.skill_name, "category": s.category, "proficiency_level": s.proficiency_level}
+        for s in StudentSkill.query.filter_by(user_id=user_id).all()
+    ]
+    req_skills = [
+        {
+            "skill_name": r.skill_name,
+            "category": r.category,
+            "skill_type": r.skill_type,
+            "requirement_type": r.requirement_type,
+            "required_level": r.required_level,
+        }
+        for r in JobRequiredSkill.query.filter_by(job_id=job.id).all()
+    ]
+
+    gap = compute_skill_gap(student_skills, req_skills, job_text=job.raw_text)
+    record = SkillGapResult(
+        user_id=user_id,
+        job_id=job.id,
+        match_percentage=gap["match_percentage"],
+        cosine_similarity=gap["cosine_similarity"],
+        matched_skills_json=gap["matched"],
+        weak_skills_json=gap["weak"],
+        missing_skills_json=gap["missing"],
+        category_breakdown_json=[],
+    )
+    db.session.add(record)
+    db.session.commit()
+    return jsonify({"id": record.id, **gap}), 201
+
+
+if __name__ == "__main__":
+    with app.app_context():
+        db.create_all()
+    app.run(host="0.0.0.0", port=int(os.getenv("FLASK_PORT", 5000)), debug=False)

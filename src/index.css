@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-sans: 'DM Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+
+    --sn-bg-deep: #030B2B;
+    --sn-bg-tech: #071A46;
+    --sn-electric-blue: #0066FF;
+    --sn-cyan: #00D4FF;
+    --sn-violet: #7028FF;
+    --sn-light-blue: #A5C7FF;
+    --sn-text: #FFFFFF;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    color: #ffffff;
+    background-color: #030B2B;
+    color-scheme: dark;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+@layer components {
+  .sn-card {
+    @apply rounded-2xl bg-[#071A46]/60 backdrop-blur-xl border border-[#00D4FF]/20 shadow-[0_16px_48px_rgba(3,11,43,0.72),0_0_26px_rgba(0,102,255,0.12)];
+  }
+
+  .sn-card-deep {
+    @apply rounded-2xl bg-[#030B2B]/80 backdrop-blur-xl border border-[#7028FF]/30 shadow-[0_16px_48px_rgba(3,11,43,0.8),0_0_28px_rgba(112,40,255,0.15)];
+  }
+
+  .sn-btn-primary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#0066FF] via-[#4F46E5] to-[#7028FF] hover:from-[#1A75FF] hover:to-[#8344FF] text-white font-semibold shadow-[0_0_22px_rgba(0,102,255,0.38)] hover:shadow-[0_0_28px_rgba(0,212,255,0.45)] transition-all duration-200 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed;
+  }
+
+  .sn-btn-secondary {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl bg-[#030B2B]/75 hover:bg-[#0B235E]/85 text-[#E2EEFF] border border-[#00D4FF]/25 hover:border-[#00D4FF]/55 font-medium transition-all duration-200 cursor-pointer disabled:opacity-50;
+  }
+
+  .sn-input {
+    @apply w-full bg-[#030B2B]/85 border border-[#0066FF]/35 text-white placeholder-[#A5C7FF]/55 rounded-xl focus:outline-none focus:ring-2 focus:ring-[#00D4FF]/65 focus:border-[#00D4FF] transition-colors disabled:opacity-65;
+  }
+
+  .sn-alert-success {
+    @apply rounded-xl bg-emerald-950/60 border border-emerald-400/35 text-emerald-200 text-sm;
+  }
+
+  .sn-alert-error {
+    @apply rounded-xl bg-rose-950/60 border border-rose-400/40 text-rose-200 text-sm;
+  }
+}
+
+@media print {
+  aside, header, .no-print {
+    display: none !important;
+  }
+}

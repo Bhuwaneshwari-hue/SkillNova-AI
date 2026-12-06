@@ -1,0 +1,6 @@
+{
+  "name": "SkillNova AI",
+  "description": "An Intelligent Skill Gap Analysis, Job Description Matching and Personalized Career Roadmap Generation System for college students and fresh graduates.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
