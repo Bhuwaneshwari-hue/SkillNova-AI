@@ -803,6 +803,102 @@ def get_skill_gaps():
         })
 
     return jsonify({"results": response}), 200
+@app.get("/api/careers")
+@jwt_required()
+def get_careers():
+    user_id = int(get_jwt_identity())
+
+    roles = CareerRole.query.order_by(CareerRole.id.asc()).all()
+    student_skills = StudentSkill.query.filter_by(user_id=user_id).all()
+    profile = StudentProfile.query.filter_by(user_id=user_id).first()
+
+    saved = CareerRecommendation.query.filter_by(
+        user_id=user_id
+    ).all()
+
+    saved_by_role = {item.career_role_id: item for item in saved}
+
+    student_skill_data = [
+        {
+            "skill_name": skill.skill_name,
+            "proficiency_level": skill.proficiency_level
+        }
+        for skill in student_skills
+    ]
+
+    profile_text = ""
+    if profile:
+        profile_text = " ".join([
+            profile.career_interests or "",
+            profile.branch or "",
+            profile.degree or ""
+        ])
+
+    careers = []
+
+    for role in roles:
+        raw_skills = role.required_skills_json or []
+
+        required_skills = [
+            {
+                "skill_name": item.get("skill", ""),
+                "category": item.get("category", "General"),
+                "skill_type": (
+                    "soft" if item.get("category") == "Soft Skills"
+                    else "technical"
+                ),
+                "requirement_type": item.get("weight", "Mandatory"),
+                "required_level": item.get("level", "Beginner")
+            }
+            for item in raw_skills
+        ]
+
+        gap = compute_skill_gap(
+            student_skill_data,
+            required_skills,
+            student_text=profile_text,
+            job_text=role.role_name + " " + role.description
+        )
+
+        saved_item = saved_by_role.get(role.id)
+
+        careers.append({
+            "id": role.id,
+            "roleName": role.role_name,
+            "description": role.description,
+            "targetIndustries": role.target_industries,
+            "avgEntrySalary": role.avg_entry_salary,
+            "recommendedDegrees": role.recommended_degrees,
+            "requiredSkills": required_skills,
+            "matchPercentage": (
+                saved_item.match_percentage if saved_item
+                else gap["match_percentage"]
+            ),
+            "cosineSimilarity": (
+                saved_item.cosine_similarity if saved_item
+                else gap["cosine_similarity"]
+            ),
+            "matchedSkills": (
+                saved_item.matched_skills_json if saved_item
+                else gap["matched"]
+            ),
+            "weakSkills": (
+                saved_item.weak_skills_json if saved_item
+                else gap["weak"]
+            ),
+            "missingSkills": (
+                saved_item.missing_skills_json if saved_item
+                else gap["missing"]
+            ),
+            "isSelected": saved_item.is_selected if saved_item else False
+        })
+
+    careers.sort(
+        key=lambda item: item["matchPercentage"],
+        reverse=True
+    )
+
+    return jsonify({"careers": careers}), 200
 @app.get("/api/dashboard")
 @jwt_required()
 def dashboard():
