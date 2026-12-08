@@ -43,6 +43,7 @@ load_dotenv()
 
 app = Flask(__name__)
 
+
 mysql_user = os.getenv("MYSQL_USER", "")
 mysql_pass = os.getenv("MYSQL_PASSWORD", "")
 mysql_host = os.getenv("MYSQL_HOST", "localhost")
@@ -50,14 +51,12 @@ mysql_port = os.getenv("MYSQL_PORT", "3306")
 mysql_db = os.getenv("MYSQL_DATABASE", "skillnova_ai")
 
 if mysql_user and mysql_pass:
-    
-app.config["SQLALCHEMY_DATABASE_URI"] = (
-    f"mysql+pymysql://{mysql_user}:{mysql_pass}@{mysql_host}:{mysql_port}/{mysql_db}"
-    "?ssl_verify_cert=true&ssl_verify_identity=true"
-)
+    app.config["SQLALCHEMY_DATABASE_URI"] = (
+        f"mysql+pymysql://{mysql_user}:{mysql_pass}@{mysql_host}:{mysql_port}/{mysql_db}"
+        "?ssl_verify_cert=true&ssl_verify_identity=true"
+    )
 else:
     app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///skillnova_local.db"
-
 app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
 app.config["JWT_SECRET_KEY"] = os.getenv("JWT_SECRET_KEY") or secrets.token_hex(32)
 app.config["JWT_ACCESS_TOKEN_EXPIRES"] = timedelta(hours=24)
