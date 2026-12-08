@@ -487,24 +487,95 @@ def delete_resume():
 @jwt_required()
 def analyze_job():
     user_id = int(get_jwt_identity())
-    data = request.get_json() or {}
-    parsed = analyze_jd_nlp(data.get("jobDescription", ""))
+
+    data = request.form if request.files else (request.get_json(silent=True) or {})
+    job_title = str(data.get("jobTitle", "")).strip()
+    company_name = str(data.get("companyName", "")).strip()
+    raw_text = str(data.get("jobDescription", "")).strip()
+    source_type = "paste"
+
+    uploaded_file = request.files.get("file")
+
+    if uploaded_file:
+        filename = secure_filename(uploaded_file.filename or "")
+        ext = os.path.splitext(filename)[1].lower()
+
+        if ext not in {".pdf", ".docx", ".txt"}:
+            return jsonify({
+                "error": "Only PDF, DOCX, and TXT files are supported."
+            }), 400
+
+        if not job_title:
+            job_title = os.path.splitext(filename)[0].replace("_", " ").replace("-", " ")
+
+        temp_name = f"job_{user_id}_{secrets.token_hex(8)}{ext}"
+        temp_path = os.path.join(UPLOAD_ROOT, temp_name)
+
+        try:
+            uploaded_file.save(temp_path)
+            raw_text = extract_text_from_file(temp_path)
+            source_type = ext.replace(".", "").upper()
+        finally:
+            if os.path.exists(temp_path):
+                os.remove(temp_path)
+
+    if not job_title:
+        return jsonify({"error": "Job Title is required."}), 400
+
+    if not raw_text or len(raw_text) < 25:
+        return jsonify({
+            "error": "Please provide a full job description (at least 25 characters)."
+        }), 400
+
+    parsed = analyze_jd_nlp(raw_text)
 
     job = JobDescription(
         user_id=user_id,
-        job_title=data.get("jobTitle", "Target Role"),
-        company_name=data.get("companyName", ""),
-        raw_text=data.get("jobDescription", ""),
+        job_title=job_title,
+        company_name=company_name or "Target Organization",
+        raw_text=raw_text,
+        source_type=source_type,
         education_requirements=parsed["education_requirements"],
-        experience_requirements=parsed["experience_requirements"],
+        experience_requirements=parsed["experience_requirements"]
     )
+
     db.session.add(job)
     db.session.flush()
 
-    for rs in parsed["required_skills"]:
-        db.session.add(JobRequiredSkill(job_id=job.id, **rs))
+    for item in parsed["required_skills"]:
+        db.session.add(
+            JobRequiredSkill(job_id=job.id, **item)
+        )
+
     db.session.commit()
-    return jsonify({"job_id": job.id, "required_skills": parsed["required_skills"]}), 201
+
+    required_skills = JobRequiredSkill.query.filter_by(
+        job_id=job.id
+    ).all()
+
+    return jsonify({
+        "message": "Job description analyzed and saved successfully.",
+        "job": {
+            "id": job.id,
+            "job_title": job.job_title,
+            "company_name": job.company_name,
+            "raw_text": job.raw_text,
+            "source_type": job.source_type,
+            "educationRequirements": job.education_requirements or [],
+            "experienceRequirements": job.experience_requirements or []
+        },
+        "requiredSkills": [
+            {
+                "id": s.id,
+                "skill_name": s.skill_name,
+                "category": s.category,
+                "skill_type": s.skill_type,
+                "requirement_type": s.requirement_type,
+                "required_level": s.required_level
+            }
+            for s in required_skills
+        ]
+    }), 201
 
 
 @app.post("/api/skill-gap/analyze")
