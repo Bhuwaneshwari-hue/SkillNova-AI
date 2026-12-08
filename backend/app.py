@@ -358,7 +358,267 @@ def analyze_gap():
     db.session.commit()
     return jsonify({"id": record.id, **gap}), 201
 
+@app.get("/api/dashboard")
+@jwt_required()
+def dashboard():
+    user_id = int(get_jwt_identity())
 
+    user = User.query.get_or_404(user_id)
+    profile = StudentProfile.query.filter_by(user_id=user_id).first()
+
+    # Student skills
+    skills = StudentSkill.query.filter_by(user_id=user_id).all()
+
+    # Latest resume
+    resume = (
+        Resume.query
+        .filter_by(user_id=user_id)
+        .order_by(Resume.id.desc())
+        .first()
+    )
+
+    # Jobs analyzed by this student
+    jobs = (
+        JobDescription.query
+        .filter_by(user_id=user_id)
+        .order_by(JobDescription.id.desc())
+        .all()
+    )
+
+    # Latest skill-gap result
+    latest_gap = (
+        SkillGapResult.query
+        .filter_by(user_id=user_id)
+        .order_by(SkillGapResult.id.desc())
+        .first()
+    )
+
+    # Selected career
+    selected_recommendation = (
+        CareerRecommendation.query
+        .filter_by(user_id=user_id, is_selected=True)
+        .order_by(CareerRecommendation.id.desc())
+        .first()
+    )
+
+    selected_career = "Not selected yet"
+
+    if selected_recommendation:
+        career_role = CareerRole.query.get(
+            selected_recommendation.career_role_id
+        )
+        if career_role:
+            selected_career = career_role.role_name
+    elif profile and profile.preferred_job_role:
+        selected_career = profile.preferred_job_role
+
+    # Latest roadmap and tasks
+    roadmap = (
+        Roadmap.query
+        .filter_by(user_id=user_id)
+        .order_by(Roadmap.id.desc())
+        .first()
+    )
+
+    roadmap_tasks = []
+
+    if roadmap:
+        roadmap_tasks = (
+            RoadmapTask.query
+            .filter_by(roadmap_id=roadmap.id)
+            .order_by(RoadmapTask.phase_number)
+            .all()
+        )
+
+    completed_phases = sum(
+        1 for task in roadmap_tasks if task.status == "completed"
+    )
+
+    remaining_tasks = sum(
+        1 for task in roadmap_tasks if task.status != "completed"
+    )
+
+    roadmap_percentage = (
+        (completed_phases / len(roadmap_tasks)) * 100
+        if roadmap_tasks else 0
+    )
+
+    # Course and activity counts
+    completed_courses = StudentCourse.query.filter_by(
+        user_id=user_id,
+        status="completed"
+    ).count()
+
+    progress_count = ProgressRecord.query.filter_by(
+        user_id=user_id
+    ).count()
+
+    # Skill-gap information
+    matched_skills = []
+    weak_skills = []
+    missing_skills = []
+    category_breakdown = []
+    job_match_percentage = 0
+
+    if latest_gap:
+        matched_skills = latest_gap.matched_skills_json or []
+        weak_skills = latest_gap.weak_skills_json or []
+        missing_skills = latest_gap.missing_skills_json or []
+        category_breakdown = latest_gap.category_breakdown_json or []
+        job_match_percentage = latest_gap.match_percentage
+
+    total_required_skills = (
+        len(matched_skills) +
+        len(weak_skills) +
+        len(missing_skills)
+    )
+
+    # Career readiness score
+    skill_coverage_score = min(100, len(skills) * 10)
+    activity_score = min(
+        100,
+        completed_courses * 25 + progress_count * 10
+    )
+
+    career_readiness_score = round(
+        job_match_percentage * 0.45 +
+        roadmap_percentage * 0.25 +
+        skill_coverage_score * 0.15 +
+        activity_score * 0.15,
+        1
+    )
+
+    # Skill distribution
+    distribution = {}
+
+    for skill in skills:
+        category = skill.category or "Other"
+        distribution[category] = distribution.get(category, 0) + 1
+
+    skill_distribution = [
+        {"category": category, "count": count}
+        for category, count in distribution.items()
+    ]
+
+    # Job information
+    selected_job_title = "No Job Description Analyzed"
+    selected_company = ""
+
+    if jobs:
+        selected_job_title = jobs[0].job_title
+        selected_company = jobs[0].company_name or ""
+
+    # Recommended next steps
+    next_steps = []
+
+    if len(skills) < 3:
+        next_steps.append({
+            "title": "Complete your Skill Assessment",
+            "actionPath": "/skills",
+            "description": "Add your technical and soft skills."
+        })
+
+    if not resume:
+        next_steps.append({
+            "title": "Upload & Analyze your Resume",
+            "actionPath": "/resume",
+            "description": "Upload your resume to extract skills and projects."
+        })
+
+    if not jobs:
+        next_steps.append({
+            "title": "Analyze a Target Job Description",
+            "actionPath": "/jobs",
+            "description": "Analyze a job description to understand its required skills."
+        })
+
+    if not latest_gap and jobs:
+        next_steps.append({
+            "title": "Run AI Skill Gap Analysis",
+            "actionPath": "/skill-gap",
+            "description": "Compare your skills with job requirements."
+        })
+
+    if not roadmap_tasks:
+        next_steps.append({
+            "title": "Generate your Personalized AI Roadmap",
+            "actionPath": "/roadmap",
+            "description": "Create a learning roadmap for your target career."
+        })
+    elif remaining_tasks > 0:
+        next_task = next(
+            (task for task in roadmap_tasks if task.status != "completed"),
+            None
+        )
+
+        if next_task:
+            next_steps.append({
+                "title": f"Complete Phase {next_task.phase_number}: {next_task.skill_name}",
+                "actionPath": "/roadmap",
+                "description": next_task.learning_objectives
+            })
+
+    # Response data
+    return jsonify({
+        "user": {
+            "id": user.id,
+            "full_name": user.full_name,
+            "email": user.email
+        },
+        "profile": {
+            "college_name": profile.college_name if profile else "",
+            "degree": profile.degree if profile else "",
+            "branch": profile.branch if profile else "",
+            "current_academic_year": profile.current_academic_year if profile else "",
+            "graduation_year": profile.graduation_year if profile else None
+        },
+        "selectedCareer": selected_career,
+        "selectedJobTitle": selected_job_title,
+        "selectedCompany": selected_company,
+        "metrics": {
+            "totalUserSkills": len(skills),
+            "totalRequiredSkills": total_required_skills,
+            "matchedCount": len(matched_skills),
+            "weakCount": len(weak_skills),
+            "missingCount": len(missing_skills),
+            "jobMatchPercentage": round(job_match_percentage, 1),
+            "careerReadinessScore": career_readiness_score,
+            "completedPhases": completed_phases,
+            "totalPhases": len(roadmap_tasks),
+            "remainingTasks": remaining_tasks,
+            "completedCoursesCount": completed_courses,
+            "roadmapProgressPercentage": round(roadmap_percentage, 1)
+        },
+        "matchedSkills": matched_skills,
+        "weakSkills": weak_skills,
+        "missingSkills": missing_skills,
+        "categoryBreakdown": category_breakdown,
+        "skillDistribution": skill_distribution,
+        "roadmap": {
+            "id": roadmap.id,
+            "target_role": roadmap.target_role,
+            "title": roadmap.title,
+            "total_weeks": roadmap.total_weeks
+        } if roadmap else None,
+        "roadmapTasks": [
+            {
+                "id": task.id,
+                "phase_number": task.phase_number,
+                "skill_name": task.skill_name,
+                "learning_objectives": task.learning_objectives,
+                "priority": task.priority,
+                "estimated_duration": task.estimated_duration,
+                "status": task.status,
+                "resources": task.resources_json or [],
+                "exercises": task.exercises_json or [],
+                "projects": task.projects_json or []
+            }
+            for task in roadmap_tasks
+        ],
+        "nextSteps": next_steps[:4],
+        "hasResume": bool(resume),
+        "jobsCount": len(jobs)
+    })
 if __name__ == "__main__":
     app.run(
         host="0.0.0.0",
