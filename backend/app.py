@@ -899,6 +899,143 @@ def get_careers():
     )
 
     return jsonify({"careers": careers}), 200
+
+@app.post("/api/careers/recommend")
+@jwt_required()
+def recommend_careers():
+    user_id = int(get_jwt_identity())
+
+    roles = CareerRole.query.order_by(CareerRole.id.asc()).all()
+    student_skills = StudentSkill.query.filter_by(user_id=user_id).all()
+    profile = StudentProfile.query.filter_by(user_id=user_id).first()
+    resume = Resume.query.filter_by(user_id=user_id).order_by(
+        Resume.id.desc()
+    ).first()
+
+    if not roles:
+        return jsonify({
+            "error": "No career roles found in the database."
+        }), 404
+
+    student_skill_data = [
+        {
+            "skill_name": skill.skill_name,
+            "proficiency_level": skill.proficiency_level
+        }
+        for skill in student_skills
+    ]
+
+    profile_text = ""
+    if profile:
+        profile_text = " ".join([
+            profile.career_interests or "",
+            profile.branch or "",
+            profile.degree or "",
+            resume.raw_text if resume else ""
+        ])
+
+    existing_selected = CareerRecommendation.query.filter_by(
+        user_id=user_id,
+        is_selected=True
+    ).first()
+
+    CareerRecommendation.query.filter_by(
+        user_id=user_id
+    ).delete(synchronize_session=False)
+
+    computed = []
+
+    for role in roles:
+        raw_skills = role.required_skills_json or []
+
+        required_skills = [
+            {
+                "skill_name": item.get("skill", ""),
+                "category": item.get("category", "General"),
+                "skill_type": (
+                    "soft" if item.get("category") == "Soft Skills"
+                    else "technical"
+                ),
+                "requirement_type": item.get("weight", "Mandatory"),
+                "required_level": item.get("level", "Beginner")
+            }
+            for item in raw_skills
+        ]
+
+        gap = compute_skill_gap(
+            student_skill_data,
+            required_skills,
+            student_text=profile_text,
+            job_text=role.role_name + " " + role.description
+        )
+
+        alignment_boost = 0
+        interest_text = (
+            (profile.career_interests or "") + " " +
+            (profile.branch or "")
+        ).lower() if profile else ""
+
+        if role.role_name.lower() in interest_text:
+            alignment_boost += 5
+
+        if "data" in role.role_name.lower() and "data" in interest_text:
+            alignment_boost += 3
+
+        final_match = min(
+            100,
+            round(gap["match_percentage"] + alignment_boost, 1)
+        )
+
+        is_selected = (
+            existing_selected.career_role_id == role.id
+            if existing_selected
+            else (
+                profile.preferred_job_role == role.role_name
+                if profile else False
+            )
+        )
+
+        recommendation = CareerRecommendation(
+            user_id=user_id,
+            career_role_id=role.id,
+            match_percentage=final_match,
+            cosine_similarity=gap["cosine_similarity"],
+            matched_skills_json=gap["matched"],
+            weak_skills_json=gap["weak"],
+            missing_skills_json=gap["missing"],
+            is_selected=is_selected
+        )
+
+        db.session.add(recommendation)
+
+        computed.append({
+            "id": role.id,
+            "roleName": role.role_name,
+            "description": role.description,
+            "targetIndustries": role.target_industries,
+            "avgEntrySalary": role.avg_entry_salary,
+            "recommendedDegrees": role.recommended_degrees,
+            "requiredSkills": required_skills,
+            "matchPercentage": final_match,
+            "cosineSimilarity": gap["cosine_similarity"],
+            "matchedSkills": gap["matched"],
+            "weakSkills": gap["weak"],
+            "missingSkills": gap["missing"],
+            "isSelected": bool(is_selected)
+        })
+
+    db.session.commit()
+
+    computed.sort(
+        key=lambda item: item["matchPercentage"],
+        reverse=True
+    )
+
+    return jsonify({
+        "message": "AI career recommendations updated.",
+        "careers": computed
+    }), 200
+
 @app.get("/api/dashboard")
 @jwt_required()
 def dashboard():
