@@ -576,31 +576,163 @@ def analyze_job():
             for s in required_skills
         ]
     }), 201
+@app.get("/api/jobs")
+@jwt_required()
+def get_jobs():
+    user_id = int(get_jwt_identity())
 
+    jobs = JobDescription.query.filter_by(
+        user_id=user_id
+    ).order_by(JobDescription.created_at.desc()).all()
+
+    result = []
+
+    for job in jobs:
+        skills = JobRequiredSkill.query.filter_by(
+            job_id=job.id
+        ).all()
+
+        result.append({
+            "id": job.id,
+            "jobTitle": job.job_title,
+            "companyName": job.company_name,
+            "rawText": job.raw_text,
+            "requiredSkills": [
+                {
+                    "id": s.id,
+                    "skill_name": s.skill_name,
+                    "category": s.category,
+                    "skill_type": s.skill_type,
+                    "requirement_type": s.requirement_type,
+                    "required_level": s.required_level
+                }
+                for s in skills
+            ]
+        })
+
+    return jsonify({"jobs": result}), 200
 
 @app.post("/api/skill-gap/analyze")
 @jwt_required()
 def analyze_gap():
     user_id = int(get_jwt_identity())
-    job_id = (request.get_json() or {}).get("jobId")
-    job = JobDescription.query.filter_by(id=job_id, user_id=user_id).first_or_404()
+    data = request.get_json(silent=True) or {}
+    job_id = data.get("jobId")
+
+    if not job_id:
+        return jsonify({
+            "error": "Please select a job description."
+        }), 400
+
+    job = JobDescription.query.filter_by(
+        id=job_id,
+        user_id=user_id
+    ).first()
+
+    if not job:
+        return jsonify({
+            "error": "Selected job description not found."
+        }), 404
+
+    required_records = JobRequiredSkill.query.filter_by(
+        job_id=job.id
+    ).all()
+
+    if not required_records:
+        return jsonify({
+            "error": "This job has no extracted skills to compare."
+        }), 400
+
+    student_records = StudentSkill.query.filter_by(
+        user_id=user_id
+    ).all()
 
     student_skills = [
-        {"skill_name": s.skill_name, "category": s.category, "proficiency_level": s.proficiency_level}
-        for s in StudentSkill.query.filter_by(user_id=user_id).all()
-    ]
-    req_skills = [
         {
-            "skill_name": r.skill_name,
-            "category": r.category,
-            "skill_type": r.skill_type,
-            "requirement_type": r.requirement_type,
-            "required_level": r.required_level,
+            "skill_name": s.skill_name,
+            "category": s.category,
+            "proficiency_level": s.proficiency_level
         }
-        for r in JobRequiredSkill.query.filter_by(job_id=job.id).all()
+        for s in student_records
     ]
 
-    gap = compute_skill_gap(student_skills, req_skills, job_text=job.raw_text)
+    required_skills = [
+        {
+            "skill_name": s.skill_name,
+            "category": s.category,
+            "skill_type": s.skill_type,
+            "requirement_type": s.requirement_type,
+            "required_level": s.required_level
+        }
+        for s in required_records
+    ]
+
+    resume = (
+        Resume.query
+        .filter_by(user_id=user_id)
+        .order_by(Resume.id.desc())
+        .first()
+    )
+
+    gap = compute_skill_gap(
+        student_skills,
+        required_skills,
+        student_text=resume.raw_text if resume else "",
+        job_text=job.raw_text or ""
+    )
+
+    # Prepare category-wise comparison for the radar chart.
+    level_score = {
+        "None": 0,
+        "Beginner": 1,
+        "Intermediate": 2,
+        "Advanced": 3
+    }
+
+    student_map = {
+        s["skill_name"].lower(): s["proficiency_level"]
+        for s in student_skills
+    }
+
+    categories = {}
+
+    for required in required_skills:
+        category = required["category"] or "Other"
+
+        if category not in categories:
+            categories[category] = {
+                "student_total": 0,
+                "required_total": 0,
+                "count": 0
+            }
+
+        current_level = student_map.get(
+            required["skill_name"].lower(),
+            "None"
+        )
+
+        categories[category]["student_total"] += level_score[current_level]
+        categories[category]["required_total"] += level_score[
+            required["required_level"]
+        ]
+        categories[category]["count"] += 1
+
+    category_breakdown = []
+
+    for category, values in categories.items():
+        count = values["count"]
+
+        category_breakdown.append({
+            "category": category,
+            "shortCategory": category[:15],
+            "studentScore": round(
+                values["student_total"] / (count * 3) * 100, 1
+            ),
+            "requiredScore": round(
+                values["required_total"] / (count * 3) * 100, 1
+            )
+        })
+
     record = SkillGapResult(
         user_id=user_id,
         job_id=job.id,
@@ -609,12 +741,68 @@ def analyze_gap():
         matched_skills_json=gap["matched"],
         weak_skills_json=gap["weak"],
         missing_skills_json=gap["missing"],
-        category_breakdown_json=[],
+        category_breakdown_json=category_breakdown
     )
+
     db.session.add(record)
     db.session.commit()
-    return jsonify({"id": record.id, **gap}), 201
 
+    return jsonify({
+        "message": "Skill gap analysis completed successfully.",
+        "gapResult": {
+            "id": record.id,
+            "jobId": job.id,
+            "jobTitle": job.job_title,
+            "companyName": job.company_name,
+            "matchPercentage": gap["match_percentage"],
+            "cosineSimilarity": gap["cosine_similarity"],
+            "matched": gap["matched"],
+            "weak": gap["weak"],
+            "missing": gap["missing"],
+            "categoryBreakdown": category_breakdown
+        }
+    }), 201
+    @app.get("/api/skill-gap")
+@jwt_required()
+def get_skill_gaps():
+    user_id = int(get_jwt_identity())
+
+    results = (
+        SkillGapResult.query
+        .filter_by(user_id=user_id)
+        .order_by(SkillGapResult.id.desc())
+        .all()
+    )
+
+    response = []
+
+    for result in results:
+        job = JobDescription.query.filter_by(
+            id=result.job_id,
+            user_id=user_id
+        ).first()
+
+        if not job:
+            continue
+
+        response.append({
+            "id": result.id,
+            "jobId": result.job_id,
+            "jobTitle": job.job_title,
+            "companyName": job.company_name,
+            "matchPercentage": result.match_percentage,
+            "cosineSimilarity": result.cosine_similarity,
+            "matched": result.matched_skills_json or [],
+            "weak": result.weak_skills_json or [],
+            "missing": result.missing_skills_json or [],
+            "categoryBreakdown": result.category_breakdown_json or [],
+            "createdAt": (
+                result.created_at.isoformat()
+                if result.created_at else None
+            )
+        })
+
+    return jsonify({"results": response}), 200
 @app.get("/api/dashboard")
 @jwt_required()
 def dashboard():
