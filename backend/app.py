@@ -762,7 +762,7 @@ def analyze_gap():
             "categoryBreakdown": category_breakdown
         }
     }), 201
-    @app.get("/api/skill-gap")
+@app.get("/api/skill-gap")
 @jwt_required()
 def get_skill_gaps():
     user_id = int(get_jwt_identity())
