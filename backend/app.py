@@ -50,9 +50,11 @@ mysql_port = os.getenv("MYSQL_PORT", "3306")
 mysql_db = os.getenv("MYSQL_DATABASE", "skillnova_ai")
 
 if mysql_user and mysql_pass:
-    app.config["SQLALCHEMY_DATABASE_URI"] = (
-        f"mysql+pymysql://{mysql_user}:{mysql_pass}@{mysql_host}:{mysql_port}/{mysql_db}"
-    )
+    
+app.config["SQLALCHEMY_DATABASE_URI"] = (
+    f"mysql+pymysql://{mysql_user}:{mysql_pass}@{mysql_host}:{mysql_port}/{mysql_db}"
+    "?ssl_verify_cert=true&ssl_verify_identity=true"
+)
 else:
     app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///skillnova_local.db"
 
