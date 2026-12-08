@@ -295,7 +295,193 @@ def analyze_resume():
         db.session.add(ResumeExtractedSkill(resume_id=resume.id, user_id=user_id, **sk))
     db.session.commit()
     return jsonify(result)
+@app.get("/api/resume")
+@jwt_required()
+def get_resume():
+    user_id = int(get_jwt_identity())
 
+    resume = (
+        Resume.query
+        .filter_by(user_id=user_id)
+        .order_by(Resume.id.desc())
+        .first()
+    )
+
+    if not resume:
+        return jsonify({
+            "resume": None,
+            "extractedSkills": []
+        }), 200
+
+    skills = ResumeExtractedSkill.query.filter_by(
+        resume_id=resume.id,
+        user_id=user_id
+    ).order_by(ResumeExtractedSkill.id.asc()).all()
+
+    resume_data = {
+        "id": resume.id,
+        "file_name": resume.file_name,
+        "file_size": resume.file_size,
+        "file_type": resume.file_type,
+        "created_at": (
+            resume.created_at.isoformat()
+            if resume.created_at else None
+        ),
+        "education": resume.education_json or [],
+        "projects": resume.projects_json or [],
+        "certifications": resume.certifications_json or [],
+        "experience": resume.experience_json or []
+    }
+
+    extracted_skills = [
+        {
+            "id": skill.id,
+            "skill_name": skill.skill_name,
+            "skill_type": skill.skill_type,
+            "category": skill.category,
+            "inferred_level": skill.inferred_level,
+            "confidence": skill.confidence,
+            "evidence": skill.evidence,
+            "confirmed": skill.confirmed
+        }
+        for skill in skills
+    ]
+
+    return jsonify({
+        "resume": resume_data,
+        "extractedSkills": extracted_skills
+    }), 200
+
+
+@app.post("/api/resume/confirm")
+@jwt_required()
+def confirm_resume():
+    user_id = int(get_jwt_identity())
+    data = request.get_json(silent=True) or {}
+
+    resume_id = data.get("resumeId")
+
+    if not resume_id:
+        return jsonify({"error": "Resume ID is required."}), 400
+
+    resume = Resume.query.filter_by(
+        id=resume_id,
+        user_id=user_id
+    ).first()
+
+    if not resume:
+        return jsonify({"error": "Resume not found."}), 404
+
+    skills = data.get("skills", [])
+
+    if not isinstance(skills, list):
+        return jsonify({"error": "Skills must be a list."}), 400
+
+    # Save the confirmed resume sections.
+    resume.education_json = data.get("education", [])
+    resume.projects_json = data.get("projects", [])
+    resume.certifications_json = data.get("certifications", [])
+    resume.experience_json = data.get("experience", [])
+
+    # Remove previous extracted skills for this resume.
+    ResumeExtractedSkill.query.filter_by(
+        resume_id=resume.id,
+        user_id=user_id
+    ).delete()
+
+    # Refresh only the skills previously added from a resume.
+    StudentSkill.query.filter_by(
+        user_id=user_id,
+        source="resume"
+    ).delete()
+
+    seen_skills = set()
+
+    for item in skills:
+        if not isinstance(item, dict):
+            continue
+
+        skill_name = str(item.get("skill_name", "")).strip()
+        skill_type = item.get("skill_type", "technical")
+        category = str(item.get("category", "Other")).strip()
+        level = item.get("inferred_level", "Beginner")
+
+        if not skill_name or skill_name.lower() in seen_skills:
+            continue
+
+        if skill_type not in ("technical", "soft"):
+            skill_type = "technical"
+
+        if level not in ("Beginner", "Intermediate", "Advanced"):
+            level = "Beginner"
+
+        seen_skills.add(skill_name.lower())
+
+        extracted_skill = ResumeExtractedSkill(
+            resume_id=resume.id,
+            user_id=user_id,
+            skill_name=skill_name,
+            skill_type=skill_type,
+            category=category or "Other",
+            inferred_level=level,
+            confidence=float(item.get("confidence", 0.75) or 0.75),
+            evidence=str(item.get("evidence", "")),
+            confirmed=True
+        )
+        db.session.add(extracted_skill)
+
+        # Add the confirmed skill to the student's Skill Assessment profile.
+        student_skill = StudentSkill(
+            user_id=user_id,
+            skill_name=skill_name,
+            category=category or "Other",
+            proficiency_level=level,
+            source="resume",
+            verified=True
+        )
+        db.session.add(student_skill)
+
+    db.session.commit()
+
+    return jsonify({
+        "message": "Resume details and confirmed skills saved successfully."
+    }), 200
+
+
+@app.delete("/api/resume")
+@jwt_required()
+def delete_resume():
+    user_id = int(get_jwt_identity())
+
+    resume = (
+        Resume.query
+        .filter_by(user_id=user_id)
+        .order_by(Resume.id.desc())
+        .first()
+    )
+
+    if not resume:
+        return jsonify({"error": "No resume found."}), 404
+
+    # Delete extracted skills belonging to this resume.
+    ResumeExtractedSkill.query.filter_by(
+        resume_id=resume.id,
+        user_id=user_id
+    ).delete()
+
+    # Delete the saved file if it still exists.
+    if resume.file_path and os.path.isfile(resume.file_path):
+        try:
+            os.remove(resume.file_path)
+        except OSError:
+            pass
+
+    db.session.delete(resume)
+    db.session.commit()
+
+    return jsonify({
+        "message": "Resume deleted successfully."
+    }), 200
 
 @app.post("/api/jobs/analyze")
 @jwt_required()
