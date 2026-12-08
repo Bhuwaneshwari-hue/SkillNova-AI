@@ -1,0 +1,9 @@
+
+{
+  "rewrites": [
+    {
+      "source": "/api/:path*",
+      "destination": "https://skillnova-ai-niye.onrender.com/api/:path*"
+    }
+  ]
+}
