@@ -72,7 +72,8 @@ CORS(
 )
 db.init_app(app)
 jwt = JWTManager(app)
-
+with app.app_context():
+    db.create_all()
 
 @app.post("/api/auth/register")
 def register():
@@ -359,6 +360,8 @@ def analyze_gap():
 
 
 if __name__ == "__main__":
-    with app.app_context():
-        db.create_all()
-    app.run(host="0.0.0.0", port=int(os.getenv("FLASK_PORT", 5000)), debug=False)
+    app.run(
+        host="0.0.0.0",
+        port=int(os.getenv("FLASK_PORT", 5000)),
+        debug=False
+    )
